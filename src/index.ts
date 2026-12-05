@@ -511,7 +511,7 @@ module.exports = (server: ServerAPI): Plugin => {
           return res.status(400).json({ error: 'Choose a remote model and a valid resolution' })
         const zone = typeof bbox === 'string' && bbox.split(',').every(part => part.trim())
           ? bbox.split(',').map(Number) : undefined
-        const valid = validZone(zone) && zone[0] < zone[2]
+        const valid = validZone(zone)
         if (bbox !== undefined && !valid)
           return res.status(400).json({ error: 'Choose a valid map area' })
         try {
@@ -531,7 +531,7 @@ module.exports = (server: ServerAPI): Plugin => {
         if (deleteSources !== undefined && (!Array.isArray(deleteSources) || !deleteSources.every(validSourceName)))
           return res.status(400).json({ error: 'Invalid source data deletions' })
         const next = normalizeSettings({ sources, bbox: bbox ?? settings.bbox, mode, checkIntervalMinutes })
-        if (next.bbox && (!validZone(mapZone(next.bbox)) || next.bbox.lonMin >= next.bbox.lonMax))
+        if (next.bbox && !validZone(mapZone(next.bbox)))
           return res.status(400).json({ error: 'Choose a valid map area' })
         const valid = ['gfs', 'gfs-wave', 'arome', 'arpege', 'icon-eu']
         if ((next.sources ?? []).some(s => !valid.includes(s.model))) {

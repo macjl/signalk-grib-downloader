@@ -43,6 +43,23 @@ test('GFS-Wave plans independent wave assets, surface selectors and the wave las
   assert.throws(() => toDownloadSource({ model: 'gfs-wave', resolution: '0p50' }), /only 0p25/)
   assert.throws(() => planRun({ ...source, resolution: '0p50' }, run), /only 0p25/)
 })
+
+test('GFS and GFS-Wave ask NOMADS for one narrow area across 180°', () => {
+  const bbox = { lonMin: 175, latMin: -12, lonMax: -175, latMax: -5 }
+  for (const model of ['gfs', 'gfs-wave']) {
+    const source = toDownloadSource({ model, hours: 3 }, bbox)
+    assert.deepEqual(source.fingerprint.bbox, [-12, 175, -5, -175])
+    const { assets } = planRun(source, run)
+    assert.equal(assets.length, 2)
+    for (const asset of assets) {
+      const { searchParams } = new URL(asset.urls[0])
+      assert.deepEqual(
+        ['leftlon', 'bottomlat', 'rightlon', 'toplat'].map(key => Number(searchParams.get(key))),
+        [175, -12, 185, -5]
+      )
+    }
+  }
+})
 for (const [model, resolution] of [['arome', '0025'], ['arpege', '01']]) {
   test(`${model} plans all selected SP1 groups with no unexpanded URL placeholder`, () => {
     const source = toDownloadSource({ model, resolution, hours: 18 })
