@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { remoteModelName, runStamp, sourceDirName } from './scheduler'
 import type { Bbox, RemoteServerSetting, SourceSetting } from './types'
 import type { RunPlan } from './downloader'
-import { mapZone, overlap, validZone, type Zone } from './coverage'
+import { containsArea, mapZone, overlap, validZone, type Zone } from './coverage'
 import { normalizeRemoteUrl } from './remote-url'
 
 const api = '/plugins/signalk-forecast-dataset-provider'
@@ -19,6 +19,7 @@ interface ExportOperation {
   href?: string
   selectors?: string[]
   pendingSelectors?: string[]
+  bboxAntimeridian?: boolean
   fields?: Field[]
   forecastInterval?: { stepSeconds: number; maxHours: number }
 }
@@ -32,7 +33,7 @@ interface Availability {
   area: boolean
   bounds?: Zone
   horizon?: Horizon
-  reason?: 'processing-unavailable' | 'write-required' | 'outside-coverage' | 'split-area' | 'coverage-pending'
+  reason?: 'processing-unavailable' | 'write-required' | 'outside-coverage' | 'split-area' | 'antimeridian-unsupported' | 'coverage-pending'
   areaClipped?: boolean
 }
 interface Asset {
@@ -83,6 +84,12 @@ export const remoteZone = (bbox?: Bbox): Zone | undefined =>
 function availableArea(dataset: Dataset, requested?: Zone): Zone[] | undefined {
   if (!requested) return
   return validZone(dataset.bounds) ? overlap(requested, dataset.bounds) : [requested]
+}
+
+function unsupportedArea(areas: Zone[], operation?: ExportOperation) {
+  if (areas.length > 1) return 'split-area'
+  const box = areas[0]
+  if (box && box[0] > box[2] && operation?.bboxAntimeridian !== true) return 'antimeridian-unsupported'
 }
 
 export function validRemoteModel(value: unknown): value is string {
@@ -335,8 +342,9 @@ export class RemoteCatalogue {
     const coverage = validZone(dataset.bounds) ? { bounds: dataset.bounds } : {}
     const areas = availableArea(dataset, requested)
     if (areas?.length === 0) return { ...coverage, area: false, reason: 'outside-coverage' }
-    const { area, horizon, reason } = await this.availability(dataset, signal, Boolean(requested))
-    if (area && areas && areas.length > 1) return { ...coverage, area: false, reason: 'split-area' }
+    const { area, horizon, operation, reason } = await this.availability(dataset, signal, Boolean(requested))
+    const blocked = area && areas && unsupportedArea(areas, operation)
+    if (blocked) return { ...coverage, area: false, reason: blocked }
     const clipped = area && areas?.[0]?.some((value, i) => value !== requested?.[i])
     return { ...coverage, area, horizon, reason, ...(clipped ? { areaClipped: true } : {}) }
   }
@@ -352,7 +360,9 @@ export class RemoteCatalogue {
     const selection: Selection = {}
     const exactForecastEndpoints = Boolean(operation?.forecastInterval || horizon?.leads)
     if (area && areas) {
-      if (areas.length > 1) throw new Error('Coverage intersects the map in two areas across the antimeridian; select one side at a time')
+      const blocked = unsupportedArea(areas, operation)
+      if (blocked === 'split-area') throw new Error('Coverage intersects the map in two separate areas; select one at a time')
+      if (blocked === 'antimeridian-unsupported') throw new Error('The remote server does not support crops across the antimeridian')
       selection.bbox = areas[0]
     }
     if (horizon && source.remoteHours !== undefined) {
@@ -438,11 +448,7 @@ export class RemoteCatalogue {
     const requested = selection.bbox
     if (!requested) return result
     const actual = result.bounds
-    const tolerance = 1e-8
-    if (!Array.isArray(actual) || actual.length !== 4 || actual.some(value => !Number.isFinite(value)) ||
-        actual[0] < requested[0] - tolerance || actual[1] < requested[1] - tolerance ||
-        actual[2] > requested[2] + tolerance || actual[3] > requested[3] + tolerance ||
-        actual[0] >= actual[2] || actual[1] >= actual[3])
+    if (!validZone(actual) || !containsArea(requested, actual, 1e-8))
       throw new Error('Remote GRIB crop exceeds the requested area or has no valid bounds')
     return result
   }

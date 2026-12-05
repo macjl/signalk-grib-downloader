@@ -24,7 +24,8 @@ const jobPath = `${API}/requests/${jobId}`
 
 async function setup(t, { processor = false, time = false, area = true, statusAvailable = true,
   userLevel = 'readwrite', missing = false, broken = false, unsafe = false, badHash = false, customModel = false,
-  parameters, verifiedForecast, coverage, alternateCoverage, alternateRun, pendingArea = false, busy = 0, allowHttp = false } = {}) {
+  parameters, verifiedForecast, coverage, alternateCoverage, alternateRun, pendingArea = false, busy = 0,
+  allowHttp = false, bboxAntimeridian = false, cropBounds } = {}) {
   const original = grib(2048), crop = grib(256)
   const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-signalk-token-'))
   const tokenFile = path.join(tokenDir, 'token')
@@ -60,6 +61,7 @@ async function setup(t, { processor = false, time = false, area = true, statusAv
     capabilities: { operations: processor ? [{ operation: 'export', href: originalPath + '/requests',
       selectors: [...(area ? ['bbox'] : []), ...(time ? ['from', 'to', 'fields'] : [])],
       ...(pendingArea ? { pendingSelectors: ['bbox'] } : {}),
+      ...(bboxAntimeridian ? { bboxAntimeridian: true } : {}),
       ...(time === true ? { fields, forecastInterval: { stepSeconds: 3600, maxHours: 51 } } : {}) }] : [] }
   }
   if (unsafe) main.assets[0].href = 'https://unrelated.invalid/asset'
@@ -114,7 +116,7 @@ async function setup(t, { processor = false, time = false, area = true, statusAv
       const forecast = time === 'range'
         ? { from: '2026-11-09T15:30:00Z', to: '2026-11-09T20:15:00Z' } : { from, to }
       return json(200, broken ? { id: jobId, href: jobPath, state: 'failed' }
-        : { id: jobId, href: jobPath, state: 'complete', result: { ...derived, bounds: bbox, ...(from ? { forecast } : {}) } })
+        : { id: jobId, href: jobPath, state: 'complete', result: { ...derived, bounds: cropBounds ?? bbox, ...(from ? { forecast } : {}) } })
     }
     if (main.assets.some(asset => asset.href === url)) return res.end(original)
     if (alternate?.assets.some(asset => asset.href === url)) return res.end(original)
@@ -129,6 +131,45 @@ async function setup(t, { processor = false, time = false, area = true, statusAv
   return { f, orchestrator, requests, received, original, crop, peer, adapter, tokenFile, fields,
     publishLatest: () => { latestPublished = true } }
 }
+
+test('a remote server can crop a single narrower area across 180°', async t => {
+  const coverage = [172, -13, -177, -5], requested = [175, -12, -175, -6]
+  const cropBounds = [175.25, -12, -177.25, -6]
+  const { adapter, orchestrator, received, f } = await setup(t, {
+    processor: true, bboxAntimeridian: true, coverage, cropBounds
+  })
+  const area = { lonMin: 175, latMin: -12, lonMax: -175, latMax: -6 }
+  assert.deepEqual(await adapter.preview('AROME', '0025', AbortSignal.timeout(5000), requested), {
+    bounds: coverage, area: true, horizon: undefined, reason: undefined, areaClipped: true
+  })
+  const orch = orchestrator(area)
+  assert.equal(await orch.downloadSource(source, 'area'), true, orch.status()[0].lastError)
+  assert.deepEqual(received[0].selection.bbox, [175, -12, -177, -6])
+  assert.deepEqual(f.declarations[0].metadata.bounds, cropBounds)
+})
+
+test('an older remote server reports that it cannot crop across 180°', async t => {
+  const coverage = [-180, -90, 180, 90], requested = [175, -12, -175, -6]
+  const { adapter, requests } = await setup(t, { processor: true, coverage })
+  const signal = AbortSignal.timeout(5000)
+  assert.deepEqual(await adapter.preview('AROME', '0025', signal, requested), {
+    bounds: coverage, area: false, reason: 'antimeridian-unsupported'
+  })
+  await assert.rejects(adapter.find(source, {
+    lonMin: 175, latMin: -12, lonMax: -175, latMax: -6
+  }, signal), /does not support crops across the antimeridian/)
+  assert.ok(requests.every(([method]) => method === 'GET'))
+})
+
+test('a wrapped request rejects a remote crop that covers the other side of the globe', async t => {
+  const { adapter, requests } = await setup(t, {
+    processor: true, bboxAntimeridian: true, cropBounds: [-175, -12, 175, -6]
+  })
+  const signal = AbortSignal.timeout(5000)
+  const candidate = await adapter.find(source, { lonMin: 175, latMin: -12, lonMax: -175, latMax: -6 }, signal)
+  await assert.rejects(adapter.prepare(source, candidate, () => {}, signal), /exceeds the requested area/)
+  assert.ok(requests.every(([, url]) => !url.includes('/assets/')))
+})
 
 for (const [options, reason] of [
   [{}, undefined],

@@ -197,7 +197,8 @@ const I18N = {
     remoteNoDataset: 'Aucun GRIB complet pour ce modèle et cette résolution.',
     outsideCoverage: 'Zone hors couverture · aucun téléchargement',
     areaClipped: 'Découpe limitée à la partie couverte par le GRIB',
-    splitArea: 'La couverture se trouve des deux côtés de l’antiméridien. Sélectionnez un côté à la fois.',
+    splitArea: 'La couverture intersecte la zone en deux parties séparées. Sélectionnez une partie à la fois.',
+    remoteAntimeridian: 'Ce serveur ne peut pas découper au-delà de 180°. Mettez à jour le Provider et le Processor.',
     directFullArea: 'Fichiers du domaine complet · la source ne propose pas de découpe par zone',
     remoteFull: 'GRIB complet · découpe indisponible',
     remoteFullAccess: 'GRIB complet · un jeton distant avec accès en écriture est requis pour la découpe',
@@ -254,7 +255,8 @@ const I18N = {
     remoteNoDataset: 'No complete GRIB for this model and resolution.',
     outsideCoverage: 'Outside coverage · no download',
     areaClipped: 'Crop limited to the area covered by the GRIB',
-    splitArea: 'Coverage falls on both sides of the antimeridian. Select one side at a time.',
+    splitArea: 'Coverage intersects the requested area in two separate parts. Select one part at a time.',
+    remoteAntimeridian: 'This server cannot crop across 180°. Update the Provider and Processor.',
     directFullArea: 'Full-domain files · the source does not offer area cropping',
     remoteFull: 'Complete GRIB · subsetting unavailable',
     remoteFullAccess: 'Complete GRIB · subsetting requires a remote token with write access',
@@ -304,7 +306,7 @@ function estimateMB(s) {
   if (s.model === 'gfs') {
     const deg = { '0p25': 0.25, '0p50': 0.5, '1p00': 1 }[s.resolution || '0p25'] || 0.25
     const b = config.bbox || { latMin: 35, lonMin: -6, latMax: 45, lonMax: 17 }
-    const pts = (Math.abs(b.latMax - b.latMin) / deg + 1) * (Math.abs(b.lonMax - b.lonMin) / deg + 1)
+    const pts = (Math.abs(b.latMax - b.latMin) / deg + 1) * (longitudeWidth(b.lonMin, b.lonMax) / deg + 1)
     // ≈21 B per grid point per step: 12 messages per step since the 850 mb
     // level joined the fetch (was 8 → 15 B), later steps carry a few extra
     // accumulation-bucket messages.
@@ -416,6 +418,22 @@ legendControl.addTo(map)
 L.DomEvent.disableClickPropagation(coverageLegend)
 L.DomEvent.disableScrollPropagation(coverageLegend)
 
+function longitudeWidth(west, east) {
+  return east - west + (east < west ? 360 : 0)
+}
+
+function mapBounds(west, south, east, north, reference = map.getCenter().lng) {
+  const width = longitudeWidth(west, east)
+  // Leaflet draws a continuous rectangle when its east longitude extends past 180°.
+  const left = width === 360 ? reference - 180 : west + 360 * Math.round((reference - west - width / 2) / 360)
+  return [[south, left], [north, left + width]]
+}
+
+function requestedMapBounds() {
+  const { lonMin, latMin, lonMax, latMax } = config.bbox
+  return mapBounds(lonMin, latMin, lonMax, latMax)
+}
+
 function renderCoverage(regions) {
   coverageLayers.clearLayers()
   coverageLegend.replaceChildren()
@@ -428,13 +446,13 @@ function renderCoverage(regions) {
   requested.append(t.zone)
   coverageLegend.append(requested)
 
+  const area = requestedMapBounds()
+  const center = (area[0][1] + area[1][1]) / 2
   let index = 0
   for (const { bounds: [west, south, east, north], names } of regions.values()) {
     const color = coverageColors[index++ % coverageColors.length]
-    const spans = west < east ? [[west, east]] : [[west, 180], [-180, east]]
-    const boxes = spans.filter(([left, right]) => left < right)
-      .map(([left, right]) => [[south, left], [north, right]])
-    for (const box of boxes) L.rectangle(box, {
+    const box = mapBounds(west, south, east, north, center)
+    L.rectangle(box, {
       pane: 'forecast-coverage', className: 'forecast-coverage-outline',
       color, weight: 2.5, dashArray: '7 5', fill: false, interactive: false,
     }).addTo(coverageLayers)
@@ -448,10 +466,7 @@ function renderCoverage(regions) {
     swatch.setAttribute('aria-hidden', 'true')
     const global = west === -180 && east === 180 && south === -90 && north === 90
     entry.append(swatch, names.join(' · ') + (global ? ' · ' + t.globalCoverage : ''))
-    entry.addEventListener('click', () => {
-      const b = config.bbox
-      map.fitBounds([...boxes.flat(), [b.latMin, b.lonMin], [b.latMax, b.lonMax]], { padding: [30, 30] })
-    })
+    entry.addEventListener('click', () => map.fitBounds([...box, ...requestedMapBounds()], { padding: [30, 30] }))
     coverageLegend.append(entry)
   }
 }
@@ -480,8 +495,11 @@ function bboxToInputs(b) {
 function directOutside(s) {
   const bounds = directBounds(s)
   const { lonMin, latMin, lonMax, latMax } = config.bbox
-  return Boolean(bounds && (lonMin >= bounds[2] || lonMax <= bounds[0] ||
-    latMin >= bounds[3] || latMax <= bounds[1]))
+  if (!bounds) return false
+  const [west, south, east, north] = bounds
+  const intervals = lonMin <= lonMax ? [[lonMin, lonMax]] : [[lonMin, 180], [-180, lonMax]]
+  return latMin >= north || latMax <= south ||
+    !intervals.some(([left, right]) => Math.max(left, west) < Math.min(right, east))
 }
 
 function directBounds(s) {
@@ -490,22 +508,28 @@ function directBounds(s) {
 
 function refreshRect(fit) {
   const b = config.bbox
-  const bounds = [[b.latMin, b.lonMin], [b.latMax, b.lonMax]]
+  const bounds = requestedMapBounds()
   if (!rect) {
     rect = L.rectangle(bounds, { color: '#4d9fff', weight: 2, fillOpacity: 0.08 }).addTo(map)
-    swMarker = L.marker([b.latMin, b.lonMin], { icon: cornerIcon, draggable: true }).addTo(map)
-    neMarker = L.marker([b.latMax, b.lonMax], { icon: cornerIcon, draggable: true }).addTo(map)
+    swMarker = L.marker(bounds[0], { icon: cornerIcon, draggable: true }).addTo(map)
+    neMarker = L.marker(bounds[1], { icon: cornerIcon, draggable: true }).addTo(map)
     const onDrag = (event) => {
       const sw = swMarker.getLatLng(), ne = neMarker.getLatLng()
-      const lon = value => Math.max(-180, Math.min(180, Math.round(value * 2) / 2))
+      const west = Math.round(Math.min(sw.lng, ne.lng) * 2) / 2
+      const east = Math.round(Math.max(sw.lng, ne.lng) * 2) / 2
+      const wrap = lon => ((lon + 180) % 360 + 360) % 360 - 180
+      const full = east - west >= 360
+      const wrappedEast = wrap(east)
+      const lonMin = full ? -180 : wrap(west)
+      const lonMax = full || (west < east && wrappedEast === -180) ? 180 : wrappedEast
       const lat = value => Math.max(-90, Math.min(90, Math.round(value * 2) / 2))
       config.bbox = {
         latMin: lat(Math.min(sw.lat, ne.lat)),
         latMax: lat(Math.max(sw.lat, ne.lat)),
-        lonMin: lon(Math.min(sw.lng, ne.lng)),
-        lonMax: lon(Math.max(sw.lng, ne.lng)),
+        lonMin,
+        lonMax,
       }
-      rect.setBounds([[config.bbox.latMin, config.bbox.lonMin], [config.bbox.latMax, config.bbox.lonMax]])
+      rect.setBounds(requestedMapBounds())
       bboxToInputs(config.bbox)
       if (event.type === 'dragend') {
         refreshRect(false)
@@ -516,8 +540,8 @@ function refreshRect(fit) {
     swMarker.on('drag dragend', onDrag); neMarker.on('drag dragend', onDrag)
   } else {
     rect.setBounds(bounds)
-    swMarker.setLatLng([b.latMin, b.lonMin])
-    neMarker.setLatLng([b.latMax, b.lonMax])
+    swMarker.setLatLng(bounds[0])
+    neMarker.setLatLng(bounds[1])
   }
   bboxToInputs(b)
   if (fit) map.fitBounds(bounds, { padding: [40, 40] })
@@ -656,6 +680,7 @@ function remoteDownloadLabel(catalogue, model, preview, hours) {
   if (dataset.reason === 'outside-coverage') return t.outsideCoverage
   if (dataset.reason === 'coverage-pending') return t.remoteChecking
   if (dataset.reason === 'split-area') return t.splitArea
+  if (dataset.reason === 'antimeridian-unsupported') return t.remoteAntimeridian
   if (hours !== undefined && dataset.horizon) return dataset.area ? t.remoteAreaTime : t.remoteTime
   if (dataset.area) return dataset.horizon ? t.remoteArea : t.remoteAreaNoTime
   if (dataset.horizon) return t.remoteFullTime
@@ -700,7 +725,7 @@ function renderSources() {
     const timeSubset = preview?.dataset?.horizon && configuredHours !== undefined
     const expectedSubset = areaSubset ? (timeSubset ? 'both' : 'area') : (timeSubset ? 'time' : '')
     const blocked = s.remoteServer
-      ? !name || !preview?.dataset || ['outside-coverage', 'split-area', 'coverage-pending'].includes(preview.dataset.reason)
+      ? !name || !preview?.dataset || ['outside-coverage', 'split-area', 'antimeridian-unsupported', 'coverage-pending'].includes(preview.dataset.reason)
       : directOutside(s)
     const hours = leads ? leads[sliderIndex] : horizon?.maxHours !== undefined ? horizon.minHours + Math.floor(
       (Math.max(horizon.minHours, Math.min(horizon.maxHours, configuredHours ?? horizon.maxHours)) - horizon.minHours) /

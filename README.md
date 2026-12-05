@@ -148,7 +148,10 @@ Everything operational is managed in the webapp (Webapps → GRIB Downloader),
 not in the plugin config panel:
 
 - **Download area** drawn on a map (draggable rectangle corners) — applied to
-  direct GFS and GFS-Wave downloads and to Signal K sources with spatial subsetting
+  direct GFS and GFS-Wave downloads and to Signal K sources with spatial subsetting.
+  To cross 180°, set the west longitude higher than the east longitude, for
+  example `175` and `-175`. Remote cropping across 180° requires support from
+  both the Forecast Dataset Provider and the GRIB Processor on the source server.
 - **Sources**: model, resolution, forecast duration on a slider showing the
   model maximum, past-runs archive count, enable/disable
 - **Volume estimation** per source and per run, following the area and

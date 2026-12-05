@@ -2,6 +2,12 @@
 
 This changelog groups changes by stable release. See [GitHub Releases](https://github.com/macjl/signalk-grib-downloader/releases) for prerelease notes.
 
+## [0.9.2] - 2026-12-05
+
+- Select, display and save a single download area across 180°. GFS and GFS-Wave download the selected area directly from NOMADS.
+- Crop across 180° from a remote Signal K source that runs Forecast Dataset Provider 0.4.1 and GRIB Processor 0.1.3 or later.
+- Update build dependencies and Signal K and Node.js type definitions.
+
 ## [0.9.1] - 2026-11-21
 
 - Recommend GRIB Processor in the Signal K App Store for on-demand GRIB cropping and export.

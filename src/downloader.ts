@@ -66,6 +66,13 @@ export function toDownloadSource(setting: SourceSetting, bbox?: Bbox): DownloadS
     fingerprint: fetchFingerprint(setting, bbox) }
 }
 
+function nomadsSubregion(bbox: number[]) {
+  const [south, west, north, east] = bbox as [number, number, number, number]
+  // NOMADS takes a continuous eastward interval, such as 175 to 185.
+  const right = east < west ? east + 360 : east
+  return ['subregion=', `leftlon=${west}`, `rightlon=${right}`, `bottomlat=${south}`, `toplat=${north}`]
+}
+
 export function planRun(src: DownloadSource, run: Date): RunPlan {
   const stamp = runStamp(run), hh = stamp.slice(9), ymdh = stamp.replace('T', '')
   const asset = (suffix: string, urls: string[], compression?: 'bzip2'): RemoteAsset => ({
@@ -78,10 +85,7 @@ export function planRun(src: DownloadSource, run: Date): RunPlan {
     const base = src.base ?? 'https://nomads.ncep.noaa.gov', date = stamp.slice(0, 8)
     const file = (step: number) => `gfswave.t${hh}z.global.0p25.f${String(step).padStart(3, '0')}.grib2`
     const params = (src.variables ?? GFS_WAVE_VARS).map(v => `var_${v}=on`).concat(['lev_surface=on'])
-    if (src.bbox) {
-      const [lat0, lon0, lat1, lon1] = src.bbox
-      params.push('subregion=', `leftlon=${lon0}`, `rightlon=${lon1}`, `bottomlat=${lat0}`, `toplat=${lat1}`)
-    }
+    if (src.bbox) params.push(...nomadsSubregion(src.bbox))
     return { stamp,
       probe: `${base}/pub/data/nccf/com/gfs/prod/gfs.${date}/${hh}/wave/gridded/${file(steps[steps.length - 1])}.idx`,
       assets: steps.map(step => asset(`f${String(step).padStart(3, '0')}`, [
@@ -96,10 +100,7 @@ export function planRun(src: DownloadSource, run: Date): RunPlan {
     const steps = stepsList(src.steps ?? { from: 0, to: 24, by: 3 })
     if (!steps.length) throw new Error('No forecast steps configured')
     const params = (src.variables ?? GFS_FETCH_VARS).map(v => `var_${v}=on`).concat((src.levels ?? GFS_FETCH_LEVELS).map(l => `lev_${l}=on`))
-    if (src.bbox) {
-      const [lat0, lon0, lat1, lon1] = src.bbox
-      params.push('subregion=', `leftlon=${lon0}`, `rightlon=${lon1}`, `bottomlat=${lat0}`, `toplat=${lat1}`)
-    }
+    if (src.bbox) params.push(...nomadsSubregion(src.bbox))
     const file = (step: number) => `gfs.t${hh}z.${product}.f${String(step).padStart(3, '0')}`
     return { stamp,
       probe: `${base}/pub/data/nccf/com/gfs/prod/gfs.${date}/${hh}/atmos/${file(steps[steps.length - 1])}.idx`,

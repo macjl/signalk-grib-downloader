@@ -90,6 +90,21 @@ const startPlugin = ({ seed, prepare } = {}) => {
   return { plugin, server, call, gribsRoot, dataDir, stop: () => plugin.stop() }
 }
 
+test('settings preserve west and east for an area across 180°', async t => {
+  const host = startPlugin({ seed: 'offline' })
+  t.after(async () => {
+    await host.stop()
+    fs.rmSync(host.dataDir, { recursive: true, force: true })
+  })
+  const bbox = { lonMin: 175, latMin: -12, lonMax: -175, latMax: -5 }
+  host.call('PUT', '/settings', { body: { bbox, sources: [] } })
+  assert.deepStrictEqual(host.call('GET', '/settings').bbox, bbox)
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(host.dataDir, 'settings.json'))).bbox, bbox)
+  const empty = { ...bbox, lonMin: 180, lonMax: -180 }
+  assert.match(host.call('PUT', '/settings', { body: { bbox: empty } }).error, /valid map area/)
+  assert.deepStrictEqual(host.call('GET', '/settings').bbox, bbox)
+})
+
 test('default legacy export does not treat historical files as a standalone acquisition source', async t => {
   const dataDir = tmpDir(), retiredRoot = tmpDir()
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
