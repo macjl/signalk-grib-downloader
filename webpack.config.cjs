@@ -12,7 +12,11 @@ module.exports = {
   module: {
     rules: [{
       test: /\.jsx$/,
-      use: { loader: 'babel-loader', options: { presets: ['@babel/preset-react'] } },
+      // The Signal K Admin UI shares React itself, not a separate JSX runtime.
+      use: {
+        loader: 'babel-loader',
+        options: { presets: [['@babel/preset-react', { runtime: 'classic', development: false }]] },
+      },
     }],
   },
   plugins: [new ModuleFederationPlugin({
