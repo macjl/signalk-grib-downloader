@@ -2,6 +2,10 @@
 
 This changelog groups changes by stable release. See [GitHub Releases](https://github.com/macjl/signalk-grib-downloader/releases) for prerelease notes.
 
+## [0.9.3] - 2026-12-10
+
+- Fix the plugin configuration panel failing to open in Signal K 2.38.0 (React 19) with `jsxDEV is not a function` (#45).
+
 ## [0.9.2] - 2026-12-05
 
 - Select, display and save a single download area across 180°. GFS and GFS-Wave download the selected area directly from NOMADS.
